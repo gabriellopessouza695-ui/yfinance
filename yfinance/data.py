@@ -436,9 +436,9 @@ class YfData(metaclass=SingletonMeta):
                                 request_method=self._session.get,
                                 params=params,
                                 timeout=timeout)
-                limitado = response.status_code == 429      # caso 2: resposta 429
+                limitado = response.status_code == 429      # 429 devolvido como resposta (raro)
             except YFRateLimitError:
-                limitado = True                            #429 na requisição de dados (lançado pelo _make_request)
+                limitado = True                             # 429 na requisição de dados (lançado pelo _make_request)
                 self._crumb = None                          # descarta crumb inválido
 
             if not limitado:
@@ -457,8 +457,8 @@ class YfData(metaclass=SingletonMeta):
         raise YFRateLimitError()
     
     # Testes deste comportamento:
-#   tests/test_retry.py                      -> retry do 429 em get()
-#   tests/test_cookie_crumb_degradation.py   -> validação do crumb (TestCrumbValidation)
+    #   tests/test_retry.py                      -> retry do 429 em get()
+    #   tests/test_cookie_crumb_degradation.py   -> validação do crumb (TestCrumbValidation)
 
     @utils.log_indent_decorator
     def post(self, url, body=None, params=None, timeout=30, data=None, headers=None):
