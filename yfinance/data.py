@@ -12,7 +12,7 @@ from . import utils, cache
 from .utils import frozendict
 from .config import YfConfig
 import threading
-import random 
+import random
 from .exceptions import YFException, YFDataException, YFRateLimitError
 
 
@@ -26,6 +26,31 @@ def _is_transient_error(exception):
         'ReadTimeout', 'ChunkedEncodingError', 'RemoteDisconnected',
     }
     return error_type_name in transient_error_types
+
+
+def _is_valid_crumb(crumb):
+    """Check if text returned by getcrumb looks like a real crumb.
+
+    Yahoo can answer getcrumb with an error body instead of a crumb
+    (rate-limit text, JSON error like 'Invalid Cookie', or an HTML page).
+    Such text must never be stored and reused as the crumb (#2495, #2486).
+    """
+    if crumb is None:
+        return False
+    text = crumb.strip()
+    if text == '':
+        return False
+    lowered = text.lower()
+    if 'too many requests' in lowered:
+        return False
+    if '<' in text:
+        # HTML page (e.g. '<html lang="en">', '<!DOCTYPE html>')
+        return False
+    if text.startswith(('{', '[')) or '"error"' in lowered or 'unauthorized' in lowered:
+        # JSON error, e.g. {"finance":{"error":{"code":"Unauthorized",...}}}
+        return False
+    return True
+
 
 cache_maxsize = 64
 
@@ -270,15 +295,17 @@ class YfData(metaclass=SingletonMeta):
             'allow_redirects': True
         }
         crumb_response = self._session.get(**get_args)
-        self._crumb = crumb_response.text
-        if crumb_response.status_code == 429 or "Too Many Requests" in self._crumb:
-            utils.get_yf_logger().debug(f"Didn't receive crumb {self._crumb}")
+        # Validate before storing: an invalid crumb must not be reused.
+        crumb = crumb_response.text
+        if crumb_response.status_code == 429 or (crumb is not None and "Too Many Requests" in crumb):
+            utils.get_yf_logger().debug(f"Didn't receive crumb {crumb}")
             raise YFRateLimitError()
 
-        if self._crumb is None or '<html>' in self._crumb:
-            utils.get_yf_logger().debug("Didn't receive crumb")
+        if not _is_valid_crumb(crumb):
+            utils.get_yf_logger().debug(f"Didn't receive valid crumb: {str(crumb)[:100]!r}")
             return None
 
+        self._crumb = crumb
         utils.get_yf_logger().debug(f"crumb = '{self._crumb}'")
         return self._crumb
 
@@ -363,16 +390,18 @@ class YfData(metaclass=SingletonMeta):
             'url': 'https://query2.finance.yahoo.com/v1/test/getcrumb',
             'timeout': timeout}
         r = self._session.get(**get_args)
-        self._crumb = r.text
+        # Validate before storing: an invalid crumb must not be reused.
+        crumb = r.text
 
-        if r.status_code == 429 or "Too Many Requests" in self._crumb:
-            utils.get_yf_logger().debug(f"Didn't receive crumb {self._crumb}")
+        if r.status_code == 429 or (crumb is not None and "Too Many Requests" in crumb):
+            utils.get_yf_logger().debug(f"Didn't receive crumb {crumb}")
             raise YFRateLimitError()
 
-        if self._crumb is None or '<html>' in self._crumb or self._crumb == '':
-            utils.get_yf_logger().debug("Didn't receive crumb")
+        if not _is_valid_crumb(crumb):
+            utils.get_yf_logger().debug(f"Didn't receive valid crumb: {str(crumb)[:100]!r}")
             return None
 
+        self._crumb = crumb
         utils.get_yf_logger().debug(f"crumb = '{self._crumb}'")
         return self._crumb
 
@@ -409,7 +438,7 @@ class YfData(metaclass=SingletonMeta):
                                 timeout=timeout)
                 limitado = response.status_code == 429      # caso 2: resposta 429
             except YFRateLimitError:
-                limitado = True                             # caso 1: 429 no crumb
+                limitado = True                            #429 na requisição de dados (lançado pelo _make_request)
                 self._crumb = None                          # descarta crumb inválido
 
             if not limitado:
@@ -426,6 +455,11 @@ class YfData(metaclass=SingletonMeta):
                 _time.sleep(espera)
 
         raise YFRateLimitError()
+    
+    # Testes deste comportamento:
+#   tests/test_retry.py                      -> retry do 429 em get()
+#   tests/test_cookie_crumb_degradation.py   -> validação do crumb (TestCrumbValidation)
+
     @utils.log_indent_decorator
     def post(self, url, body=None, params=None, timeout=30, data=None, headers=None):
         return self._make_request(url, request_method = self._session.post, body=body, params=params, timeout=timeout, data=data, headers=headers)
