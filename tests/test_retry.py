@@ -55,16 +55,16 @@ class TestRetryRateLimit(unittest.TestCase):
             r = self.data.get(URL, max_retries=3)
         self.assertEqual(r.status_code, 200)
         self.assertEqual(mock_req.call_count, 2)
-
-    def test_espera_cresce_exponencialmente(self, mock_sleep):
-        """Os tempos de espera devem aumentar a cada tentativa."""
+        
+    @patch("yfinance.data.random.uniform", return_value=0)
+    def test_espera_cresce_exponencialmente(self, mock_uniform, mock_sleep):
+        """Sem o jitter, as esperas devem ser exatamente 1, 2 e 4 segundos."""
         with patch.object(YfData, "_make_request",
                           return_value=resposta_falsa(429)):
             with self.assertRaises(YFRateLimitError):
                 self.data.get(URL, max_retries=4)
         esperas = [c.args[0] for c in mock_sleep.call_args_list]
-        self.assertTrue(esperas[0] < esperas[1] < esperas[2])
-
+        self.assertEqual(esperas, [1, 2, 4])
 
 if __name__ == "__main__":
     unittest.main()
